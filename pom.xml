@@ -9,9 +9,9 @@
         <relativePath/> <!-- lookup parent from repository -->
     </parent>
     <groupId>com.tu</groupId>
-    <artifactId>employee-management</artifactId>
+    <artifactId>banking</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>Employee Management</name>
+    <name>Community Bank API</name>
     <properties>
         <java.version>25</java.version>
         <mapstruct.version>1.6.3</mapstruct.version>
