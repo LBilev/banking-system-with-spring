@@ -3,6 +3,7 @@ package com.tu.banking;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -15,6 +16,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -35,6 +37,8 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import com.jayway.jsonpath.JsonPath;
 import com.tu.banking.model.enums.TransactionType;
+import com.tu.banking.model.enums.CardStatus;
+import com.tu.banking.repository.CardRepository;
 import com.tu.banking.repository.TransactionRepository;
 
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:scenario")
@@ -60,6 +64,75 @@ class BankingScenarioIntegrationTest {
 
     @Autowired
     private TransactionRepository transactionRepository;
+
+    @Autowired
+    private CardRepository cardRepository;
+
+    @Test
+    void issuingACardWhileRemovingItsHolderLeavesNoActiveCard() throws Exception { 
+        long branchId = id(send(post("/api/branches"), """
+                { "code": "PLD01", "name": "Plovdiv", "city": "Plovdiv", "address": "1 Main St" }
+                """));
+        long first = id(send(post("/api/customers"), customer("Ana", "1000000011", "ana.race@example.com")));
+        long second = id(send(post("/api/customers"), customer("Niko", "1000000012", "niko.race@example.com")));
+        long accountId = id(send(post("/api/accounts"), """
+                { "branchId": %d, "type": "CHECKING", "holderIds": [%d, %d] }
+                """.formatted(branchId, first, second)));
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<Integer> issue = executor.submit(() -> {
+                start.await();
+                return send(post("/api/cards"), """
+                        { "accountId": %d, "holderId": %d, "dailyLimit": 200.00 }
+                        """.formatted(accountId, second)).andReturn().getResponse().getStatus();
+            });
+            Future<Integer> remove = executor.submit(() -> {
+                start.await();
+                return mockMvc.perform(delete("/api/accounts/{id}/holders/{holder}", accountId, second))
+                        .andReturn().getResponse().getStatus();
+            });
+            start.countDown();
+            assertThat(remove.get()).isEqualTo(200);
+            assertThat(issue.get()).isIn(201, 422);
+        }
+        assertThat(cardRepository.findByAccountIdAndHolderId(accountId, second))
+                .allMatch(card -> card.getStatus() == CardStatus.BLOCKED);
+    }
+
+    @Test
+    void concurrentRetriesMoveMoneyOnlyOnceAndRejectChangedPayloads() throws Exception { 
+        long branchId = id(send(post("/api/branches"), """
+                { "code": "BGS01", "name": "Burgas", "city": "Burgas", "address": "2 Main St" }
+                """));
+        long customerId = id(send(post("/api/customers"), customer("Eva", "1000000013", "eva.retry@example.com")));
+        String accountJson = """
+                { "branchId": %d, "type": "CHECKING", "holderIds": [%d] }
+                """.formatted(branchId, customerId);
+        long from = id(send(post("/api/accounts"), accountJson));
+        long to = id(send(post("/api/accounts"), accountJson));
+        send(post("/api/accounts/{id}/deposits", from), "{ \"amount\": 100.00 }")
+                .andExpect(status().isCreated());
+        UUID key = UUID.randomUUID();
+        String body = """
+                { "fromAccountId": %d, "toAccountId": %d, "amount": 30.00 }
+                """.formatted(from, to);
+        CountDownLatch start = new CountDownLatch(1);
+        Callable<String> retry = () -> {
+            start.await();
+            return send(post("/api/transfers").header("Idempotency-Key", key), body) 
+                    .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        };
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<String> first = executor.submit(retry);
+            Future<String> second = executor.submit(retry);
+            start.countDown();
+            assertThat(first.get()).isEqualTo(second.get());
+        }
+        assertBalance(from, "70.00");
+        assertBalance(to, "30.00");
+        send(post("/api/transfers").header("Idempotency-Key", key), body.replace("30.00", "31.00"))
+                .andExpect(status().isConflict());
+    }
 
     @Test
     void aJointAccountLivesThroughDepositsTransfersCardLimitsAndAFreeze() throws Exception {
@@ -93,7 +166,7 @@ class BankingScenarioIntegrationTest {
                 .andExpect(jsonPath("$.balanceAfter").value(1000.00));
         assertBalance(jointId, "1000.00");
 
-        String transfer = send(post("/api/transfers"), """
+        String transfer = send(post("/api/transfers").header("Idempotency-Key", java.util.UUID.randomUUID()), """
                 { "fromAccountId": %d, "toAccountId": %d, "amount": 300.00, "description": "Savings" }
                 """.formatted(jointId, savingsId))
                 .andExpect(status().isCreated())
@@ -106,7 +179,7 @@ class BankingScenarioIntegrationTest {
         assertBalance(savingsId, "300.00");
 
         long transactionsBefore = transactionRepository.count();
-        send(post("/api/transfers"), """
+        send(post("/api/transfers").header("Idempotency-Key", java.util.UUID.randomUUID()), """
                 { "fromAccountId": %d, "toAccountId": %d, "amount": 5000.00 }
                 """.formatted(jointId, savingsId))
                 .andExpect(status().isUnprocessableContent())
