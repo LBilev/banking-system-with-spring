@@ -4,7 +4,9 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import java.util.Objects;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -15,16 +17,19 @@ import com.tu.banking.dto.request.WithdrawalRequest;
 import com.tu.banking.dto.response.TransactionResponse;
 import com.tu.banking.dto.response.TransferResponse;
 import com.tu.banking.exception.BusinessRuleException;
+import com.tu.banking.exception.ConflictException;
 import com.tu.banking.mapper.TransactionMapper;
 import com.tu.banking.misc.BankingConstants.Defaults;
 import com.tu.banking.misc.BankingConstants.ExceptionMessages;
 import com.tu.banking.model.Account;
 import com.tu.banking.model.Card;
 import com.tu.banking.model.Transaction;
+import com.tu.banking.model.TransferReceipt;
 import com.tu.banking.model.enums.CardStatus;
 import com.tu.banking.model.enums.TransactionType;
 import com.tu.banking.repository.AccountRepository;
 import com.tu.banking.repository.TransactionRepository;
+import com.tu.banking.repository.TransferReceiptRepository;
 
 import lombok.RequiredArgsConstructor;
 
@@ -38,6 +43,7 @@ public class TransactionService {
     private final AccountService accountService;
     private final CardService cardService;
     private final TransactionMapper transactionMapper;
+    private final TransferReceiptRepository transferReceiptRepository;
     private final Clock clock;
 
     public TransactionResponse deposit(Long accountId, DepositRequest request) {
@@ -63,7 +69,34 @@ public class TransactionService {
         return transactionMapper.toResponse(withdrawal);
     }
 
-    public TransferResponse transfer(TransferRequest request) {
+    public TransferResponse transfer(TransferRequest request, UUID requestKey) {
+        Objects.requireNonNull(requestKey, "Idempotency key is required");
+        if (request.fromAccountId().equals(request.toAccountId())) {
+            throw new BusinessRuleException(ExceptionMessages.SAME_ACCOUNT_TRANSFER);
+        }
+        // All transfers acquire account locks in the same order.
+        accountService.lockAccount(Math.min(request.fromAccountId(), request.toAccountId()));
+        accountService.lockAccount(Math.max(request.fromAccountId(), request.toAccountId()));
+        var existing = transferReceiptRepository.findBySourceIdAndRequestKey(request.fromAccountId(), requestKey);
+        if (existing.isPresent()) {
+            TransferReceipt receipt = existing.get();
+            if (!receipt.getDestinationId().equals(request.toAccountId())
+                    || receipt.getAmount().compareTo(request.amount()) != 0
+                    || !Objects.equals(receipt.getDescription(), request.description())) {
+                throw new ConflictException("This idempotency key was already used for a different transfer");
+            }
+            var entries = transactionRepository.findByReferenceOrderByIdAsc(receipt.getReference());
+            return new TransferResponse(receipt.getReference(), transactionMapper.toResponse(entries.get(0)),
+                    transactionMapper.toResponse(entries.get(1)));
+        }
+        TransferResponse response = transfer(request);
+        transferReceiptRepository.save(TransferReceipt.builder()
+                .reference(response.reference()).sourceId(request.fromAccountId()).requestKey(requestKey)
+                .destinationId(request.toAccountId()).amount(request.amount()).description(request.description()).build());
+        return response;
+    }
+
+    TransferResponse transfer(TransferRequest request) {
         if (request.fromAccountId().equals(request.toAccountId())) {
             throw new BusinessRuleException(ExceptionMessages.SAME_ACCOUNT_TRANSFER);
         }
@@ -82,7 +115,7 @@ public class TransactionService {
         accountRepository.save(to);
 
         UUID reference = UUID.randomUUID();
-        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.MICROS);
         Transaction outgoing = record(from, TransactionType.TRANSFER_OUT, request.amount(), request.description(),
                 null, reference, now);
         Transaction incoming = record(to, TransactionType.TRANSFER_IN, request.amount(), request.description(),
