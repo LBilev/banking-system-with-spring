@@ -40,8 +40,9 @@ public class TransferController {
     @ApiResponse(responseCode = "422",
             description = "Insufficient funds, the same account, different currencies, or an account that isn't active",
             content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
-    public TransferResponse transfer(@Valid @RequestBody TransferRequest request) {
-        return transactionService.transfer(request);
+    public TransferResponse transfer(@RequestHeader("Idempotency-Key") UUID key,
+            @Valid @RequestBody TransferRequest request) {
+        return transactionService.transfer(request, key);
     }
 
 }
