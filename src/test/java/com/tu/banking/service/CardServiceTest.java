@@ -62,7 +62,7 @@ class CardServiceTest {
     @Test
     void aCardIsIssuedWithAMaskedNumberAndExpiresInFourYears() {
         Account account = account(10, "0.00", maria);
-        when(accountService.findActiveAccount(10L)).thenReturn(account);
+        when(accountService.lockActiveAccount(10L)).thenReturn(account); 
         when(customerService.findCustomer(1L)).thenReturn(maria);
         when(random.nextInt(10_000)).thenReturn(482);
         when(cardRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -79,7 +79,7 @@ class CardServiceTest {
 
     @Test
     void aCardCanOnlyBeIssuedToAHolderOfTheAccount() {
-        when(accountService.findActiveAccount(10L)).thenReturn(account(10, "0.00", maria));
+        when(accountService.lockActiveAccount(10L)).thenReturn(account(10, "0.00", maria));
         when(customerService.findCustomer(2L)).thenReturn(ivan);
 
         assertThatThrownBy(() -> cardService.issue(new CardRequest(10L, 2L, new BigDecimal("300.00"))))
