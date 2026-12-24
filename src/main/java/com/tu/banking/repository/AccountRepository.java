@@ -10,9 +10,15 @@ import org.springframework.stereotype.Repository;
 
 import com.tu.banking.model.Account;
 import com.tu.banking.model.enums.AccountStatus;
+import org.springframework.data.jpa.repository.Lock; 
+import jakarta.persistence.LockModeType;
 
 @Repository
 public interface AccountRepository extends JpaRepository<Account, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Account a WHERE a.id = :id")
+    Optional<Account> findByIdForUpdate(Long id);
 
     boolean existsByIban(String iban);
 
