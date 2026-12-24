@@ -49,7 +49,7 @@ public class CardService {
     }
 
     public CardResponse issue(CardRequest request) {
-        Account account = accountService.findActiveAccount(request.accountId());
+        Account account = accountService.lockActiveAccount(request.accountId());
         Customer holder = customerService.findCustomer(request.holderId());
         if (account.getHolders().stream().noneMatch(customer -> customer.getId().equals(holder.getId()))) {
             throw new BusinessRuleException(ExceptionMessages.CARD_HOLDER_NOT_ACCOUNT_HOLDER);
