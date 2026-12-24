@@ -43,7 +43,7 @@ class TransferControllerTest {
     void aTransferReturns201WithBothSides() throws Exception {
         UUID reference = UUID.randomUUID();
         LocalDateTime now = LocalDateTime.of(2026, 11, 24, 10, 0);
-        when(transactionService.transfer(any())).thenReturn(new TransferResponse(reference,
+        when(transactionService.transfer(any(), eq(KEY))).thenReturn(new TransferResponse(reference, // #UPDATE
                 new TransactionResponse(1L, reference, TransactionType.TRANSFER_OUT, new BigDecimal("300.00"),
                         new BigDecimal("400.00"), "Rent", now, 10L, null),
                 new TransactionResponse(2L, reference, TransactionType.TRANSFER_IN, new BigDecimal("300.00"),
