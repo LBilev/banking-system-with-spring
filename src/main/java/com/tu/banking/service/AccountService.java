@@ -1,5 +1,6 @@
 package com.tu.banking.service;
 
+
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -8,7 +9,9 @@ import java.util.List;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.tu.banking.dto.request.AccountRequest;
@@ -47,6 +50,7 @@ public class AccountService {
     private final AccountMapper accountMapper;
     private final TransactionMapper transactionMapper;
     private final IbanGenerator ibanGenerator;
+    private final AccountInsertService accountInsertService;
     private final Clock clock;
 
     @Transactional(readOnly = true)
@@ -75,17 +79,32 @@ public class AccountService {
                 .toList();
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AccountResponse open(AccountRequest request) {
-        Account account = accountMapper.toEntity(request);
-        account.setBranch(branchService.findBranch(request.branchId()));
-        request.holderIds().forEach(customerId -> account.getHolders().add(customerService.findCustomer(customerId)));
-        account.setIban(newIban(account));
-        account.setOpenedAt(LocalDateTime.now(clock));
-        return accountMapper.toResponse(accountRepository.save(account));
+        for (int attempt = 0; attempt < 10; attempt++) {
+            Account account = accountMapper.toEntity(request);
+            account.setBranch(branchService.findBranch(request.branchId()));
+            request.holderIds().forEach(customerId -> account.getHolders().add(customerService.findCustomer(customerId)));
+            String iban = ibanGenerator.generate(account.getBranch(), account.getType());
+            if (accountRepository.existsByIban(iban)) {
+                continue;
+            }
+            account.setIban(iban);
+            account.setOpenedAt(LocalDateTime.now(clock));
+            try {
+                return accountInsertService.insert(account);
+            } catch (DataIntegrityViolationException ex) {
+                // Retry only when the generated IBAN is already present.
+                if (!accountRepository.existsByIban(iban)) {
+                    throw ex;
+                }
+            }
+        }
+        throw new ConflictException("Could not allocate a unique IBAN; please retry");
     }
 
     public AccountResponse addHolder(Long accountId, Long customerId) {
-        Account account = findAccount(accountId);
+        Account account = lockAccount(accountId);
         requireNotClosed(account);
         Customer customer = customerService.findCustomer(customerId);
         if (isHolder(account, customerId)) {
@@ -96,7 +115,7 @@ public class AccountService {
     }
 
     public AccountResponse removeHolder(Long accountId, Long customerId) {
-        Account account = findAccount(accountId);
+        Account account = lockAccount(accountId);
         requireNotClosed(account);
         if (!isHolder(account, customerId)) {
             throw new BusinessRuleException(ExceptionMessages.NOT_A_HOLDER.formatted(customerId, accountId));
@@ -110,7 +129,7 @@ public class AccountService {
     }
 
     public AccountResponse changeStatus(Long id, AccountStatus status) {
-        Account account = findAccount(id);
+        Account account = lockAccount(id);
         requireNotClosed(account);
         if (status == AccountStatus.CLOSED) {
             if (account.getBalance().signum() != 0) {
@@ -155,12 +174,17 @@ public class AccountService {
         return account;
     }
 
-    private String newIban(Account account) {
-        String iban;
-        do {
-            iban = ibanGenerator.generate(account.getBranch(), account.getType());
-        } while (accountRepository.existsByIban(iban));
-        return iban;
+    public Account lockAccount(Long id) {
+        return accountRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException(ExceptionMessages.ACCOUNT_NOT_FOUND.formatted(id)));
+    }
+
+    public Account lockActiveAccount(Long id) {
+        Account account = lockAccount(id);
+        if (account.getStatus() != AccountStatus.ACTIVE) {
+            throw new BusinessRuleException(ExceptionMessages.ACCOUNT_NOT_ACTIVE.formatted(id, account.getStatus()));
+        }
+        return account;
     }
 
     private static void requireValidPeriod(LocalDate firstDay, LocalDate lastDay) {
