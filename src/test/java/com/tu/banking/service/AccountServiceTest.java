@@ -79,8 +79,9 @@ class AccountServiceTest {
     void setUp() {
         accountService = new AccountService(accountRepository, cardRepository, transactionRepository, branchService,
                 customerService, Mappers.getMapper(AccountMapper.class), Mappers.getMapper(TransactionMapper.class),
-                ibanGenerator, CLOCK);
+                ibanGenerator, new AccountInsertService(accountRepository, Mappers.getMapper(AccountMapper.class)), CLOCK);
         lenient().when(accountRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        lenient().when(accountRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
     @Test
