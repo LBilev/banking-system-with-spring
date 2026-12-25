@@ -79,7 +79,7 @@ class CardServiceTest {
 
     @Test
     void aCardCanOnlyBeIssuedToAHolderOfTheAccount() {
-        when(accountService.lockActiveAccount(10L)).thenReturn(account(10, "0.00", maria));
+        when(accountService.lockActiveAccount(10L)).thenReturn(account(10, "0.00", maria)); 
         when(customerService.findCustomer(2L)).thenReturn(ivan);
 
         assertThatThrownBy(() -> cardService.issue(new CardRequest(10L, 2L, new BigDecimal("300.00"))))
