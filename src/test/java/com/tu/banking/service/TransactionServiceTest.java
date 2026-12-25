@@ -37,6 +37,7 @@ import com.tu.banking.model.enums.CardStatus;
 import com.tu.banking.model.enums.TransactionType;
 import com.tu.banking.repository.AccountRepository;
 import com.tu.banking.repository.TransactionRepository;
+import com.tu.banking.repository.TransferReceiptRepository; 
 
 @ExtendWith(MockitoExtension.class)
 class TransactionServiceTest {
@@ -53,14 +54,17 @@ class TransactionServiceTest {
     @Mock
     private CardService cardService;
 
+    @Mock
+    private TransferReceiptRepository transferReceiptRepository; 
+
     private TransactionService transactionService;
 
     private final Customer maria = customer(1);
 
     @BeforeEach
     void setUp() {
-        transactionService = new TransactionService(transactionRepository, accountRepository, accountService,
-                cardService, Mappers.getMapper(TransactionMapper.class), CLOCK);
+        transactionService = new TransactionService(transactionRepository, accountRepository, accountService, 
+                cardService, Mappers.getMapper(TransactionMapper.class), transferReceiptRepository, CLOCK); 
         lenient().when(transactionRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
