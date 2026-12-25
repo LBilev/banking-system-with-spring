@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mapstruct.factory.Mappers;
 import org.mockito.Mock;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.tu.banking.dto.request.AccountRequest;
@@ -79,9 +80,9 @@ class AccountServiceTest {
     void setUp() {
         accountService = new AccountService(accountRepository, cardRepository, transactionRepository, branchService,
                 customerService, Mappers.getMapper(AccountMapper.class), Mappers.getMapper(TransactionMapper.class),
-                ibanGenerator, new AccountInsertService(accountRepository, Mappers.getMapper(AccountMapper.class)), CLOCK);
+                ibanGenerator, new AccountInsertService(accountRepository, Mappers.getMapper(AccountMapper.class)), CLOCK); 
         lenient().when(accountRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
-        lenient().when(accountRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        lenient().when(accountRepository.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0)); 
     }
 
     @Test
@@ -113,8 +114,24 @@ class AccountServiceTest {
     }
 
     @Test
+    void anIbanCollisionAtInsertIsRetriedWithANewIban() { 
+        when(branchService.findBranch(1L)).thenReturn(branch(1)); 
+        when(customerService.findCustomer(1L)).thenReturn(maria); 
+        when(ibanGenerator.generate(any(), any())).thenReturn("BG00COLLISION", "BG00NEW"); 
+        when(accountRepository.existsByIban("BG00COLLISION")).thenReturn(false, true); 
+        when(accountRepository.saveAndFlush(any())) 
+                .thenThrow(new DataIntegrityViolationException("duplicate IBAN")) 
+                .thenAnswer(invocation -> invocation.getArgument(0)); 
+
+        AccountResponse response = accountService.open(new AccountRequest(1L, AccountType.CHECKING, Set.of(1L))); 
+
+        assertThat(response.iban()).isEqualTo("BG00NEW"); 
+        verify(accountRepository, org.mockito.Mockito.times(2)).saveAndFlush(any()); 
+    } //update
+
+    @Test
     void aCustomerCantBeAddedTwice() {
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account(10, "0.00", maria)));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account(10, "0.00", maria))); 
         when(customerService.findCustomer(1L)).thenReturn(maria);
 
         assertThatThrownBy(() -> accountService.addHolder(10L, 1L)).isInstanceOf(ConflictException.class);
@@ -124,14 +141,14 @@ class AccountServiceTest {
     void noHolderCanBeAddedToAClosedAccount() {
         Account account = account(10, "0.00", maria);
         account.setStatus(AccountStatus.CLOSED);
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account)); 
 
         assertThatThrownBy(() -> accountService.addHolder(10L, 2L)).isInstanceOf(BusinessRuleException.class);
     }
 
     @Test
     void theLastHolderCantBeRemoved() {
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account(10, "0.00", maria)));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account(10, "0.00", maria))); 
 
         assertThatThrownBy(() -> accountService.removeHolder(10L, 1L))
                 .isInstanceOf(BusinessRuleException.class)
@@ -142,7 +159,7 @@ class AccountServiceTest {
     void removingAHolderBlocksTheirCardsForThatAccount() {
         Account account = account(10, "0.00", maria, ivan);
         Card ivansCard = card(5, account, ivan, "200.00");
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account)); 
         when(cardRepository.findByAccountIdAndHolderId(10L, 2L)).thenReturn(List.of(ivansCard));
 
         AccountResponse response = accountService.removeHolder(10L, 2L);
@@ -154,14 +171,14 @@ class AccountServiceTest {
 
     @Test
     void someoneWhoIsntAHolderCantBeRemoved() {
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account(10, "0.00", maria, ivan)));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account(10, "0.00", maria, ivan)));
 
         assertThatThrownBy(() -> accountService.removeHolder(10L, 3L)).isInstanceOf(BusinessRuleException.class);
     }
 
     @Test
     void onlyAnEmptyAccountCanBeClosed() {
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account(10, "0.01", maria)));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account(10, "0.01", maria))); 
 
         assertThatThrownBy(() -> accountService.changeStatus(10L, AccountStatus.CLOSED))
                 .isInstanceOf(BusinessRuleException.class)
@@ -173,7 +190,7 @@ class AccountServiceTest {
         Account account = account(10, "0.00", maria, ivan);
         Card first = card(5, account, maria, "200.00");
         Card second = card(6, account, ivan, "200.00");
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account));
         when(cardRepository.findByAccountId(10L)).thenReturn(List.of(first, second));
 
         assertThat(accountService.changeStatus(10L, AccountStatus.CLOSED).status()).isEqualTo(AccountStatus.CLOSED);
@@ -184,7 +201,7 @@ class AccountServiceTest {
     void aClosedAccountCantBeReopened() {
         Account account = account(10, "0.00", maria);
         account.setStatus(AccountStatus.CLOSED);
-        when(accountRepository.findById(10L)).thenReturn(Optional.of(account));
+        when(accountRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(account));
 
         assertThatThrownBy(() -> accountService.changeStatus(10L, AccountStatus.ACTIVE))
                 .isInstanceOf(BusinessRuleException.class);
