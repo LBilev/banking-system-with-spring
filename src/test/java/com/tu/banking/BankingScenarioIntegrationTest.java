@@ -94,10 +94,10 @@ class BankingScenarioIntegrationTest {
             start.countDown(); 
             assertThat(remove.get()).isEqualTo(200); 
             assertThat(issue.get()).isIn(201, 422); 
-        } 
+        }
         assertThat(cardRepository.findByAccountIdAndHolderId(accountId, second)) 
                 .allMatch(card -> card.getStatus() == CardStatus.BLOCKED); 
-    } 
+    }
 
     @Test 
     void concurrentRetriesMoveMoneyOnlyOnceAndRejectChangedPayloads() throws Exception {
@@ -127,12 +127,12 @@ class BankingScenarioIntegrationTest {
             Future<String> second = executor.submit(retry); 
             start.countDown(); 
             assertThat(first.get()).isEqualTo(second.get()); 
-        } /
+        } //update
         assertBalance(from, "70.00"); 
         assertBalance(to, "30.00"); 
         send(post("/api/transfers").header("Idempotency-Key", key), body.replace("30.00", "31.00")) 
                 .andExpect(status().isConflict()); 
-    } 
+    }
 
     @Test 
     void aJointAccountLivesThroughDepositsTransfersCardLimitsAndAFreeze() throws Exception {
@@ -293,3 +293,4 @@ class BankingScenarioIntegrationTest {
     }
 
 }
+
